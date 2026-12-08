@@ -6,6 +6,7 @@ import { DEFAULT_LINK_TYPE, relationId, relationKey, type Block, type Element, t
 const WIDTH = 140;
 const HEIGHT = 60;
 const GAP = 120;
+const PARALLEL_EDGE_GAP = 32;
 
 const NODE_STYLE = "rounded=1;whiteSpace=wrap;html=1;";
 const EDGE_STYLE = "rounded=0;html=1;endArrow=block;";
@@ -312,6 +313,82 @@ export function readFigure(svg: string): Figure {
 
 const round = (value: number) => String(Math.round(value * 100) / 100);
 
+/** Подменяет только точку маршрута, добавленную генератором. */
+function setAutoWaypoint(edge: XmlNode, point?: { x: string; y: string }): void {
+  const previous = edge[ATTRS]["auto-waypoint"];
+  if (!point && previous === undefined) return;
+  const geometry = child(cellOf(edge), "mxGeometry");
+  if (!geometry) return;
+  const children: XmlNode[] = geometry.mxGeometry;
+  const points = children.find((node) => tagOf(node) === "Array" && node[ATTRS]?.as === "points");
+  if (previous !== undefined) {
+    const waypoint = points?.Array.length === 1 ? points.Array[0] : undefined;
+    if (!waypoint?.mxPoint) return;
+    const { x = "0", y = "0" } = waypoint[ATTRS] ?? {};
+    if (`${round(Number(x))},${round(Number(y))}` !== previous) return;
+  } else if (points?.Array.length) {
+    return;
+  }
+
+  if (points) children.splice(children.indexOf(points), 1);
+  if (!point) {
+    delete edge[ATTRS]["auto-waypoint"];
+    return;
+  }
+
+  children.push({ Array: [{ mxPoint: [], [ATTRS]: point }], [ATTRS]: { as: "points" } });
+  edge[ATTRS]["auto-waypoint"] = `${point.x},${point.y}`;
+}
+
+function spaceParallelEdges(edges: XmlNode[], byId: (id: string) => XmlNode | undefined): void {
+  const pairs = new Map<string, { first: string; second: string; members: Map<string, XmlNode> }>();
+  for (const edge of edges) {
+    const { source, target } = cellAttrs(edge);
+    if (source === target) {
+      setAutoWaypoint(edge);
+      continue;
+    }
+    const [first, second] = [source, target].sort();
+    const key = `${first}>${second}`;
+    const pair = pairs.get(key) ?? { first, second, members: new Map<string, XmlNode>() };
+    pair.members.set(edge[ATTRS].id, edge);
+    pairs.set(key, pair);
+  }
+
+  for (const { first, second, members } of pairs.values()) {
+    if (members.size === 1) {
+      setAutoWaypoint(members.values().next().value!);
+      continue;
+    }
+    const a = byId(first);
+    const b = byId(second);
+    if (!a || !b || cellAttrs(a).parent !== cellAttrs(b).parent) continue;
+
+    const g1 = geometryOf(a);
+    const g2 = geometryOf(b);
+    const x1 = g1.x + g1.width / 2;
+    const y1 = g1.y + g1.height / 2;
+    const x2 = g2.x + g2.width / 2;
+    const y2 = g2.y + g2.height / 2;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+
+    const parent = cellAttrs(a).parent;
+    [...members.keys()].sort().forEach((id, i) => {
+      const edge = members.get(id)!;
+      // Точки маршрута и центры элементов должны быть в координатах одного родителя.
+      if (cellAttrs(edge).parent !== parent) return;
+      const offset = (i - (members.size - 1) / 2) * PARALLEL_EDGE_GAP;
+      setAutoWaypoint(edge, offset === 0 ? undefined : {
+        x: round((x1 + x2) / 2 - (dy / length) * offset),
+        y: round((y1 + y2) / 2 + (dx / length) * offset),
+      });
+    });
+  }
+}
+
 /** Копия фигуры внутрь якоря: свои id, координаты от угла якоря, подстановка свойств. */
 function instantiate(figure: Figure, element: Element, width: number, height: number): XmlNode[] {
   const sx = width / figure.width;
@@ -479,6 +556,7 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     cells.splice(cells.indexOf(anchor) + 1, 0, ...content);
   }
 
+  const edges: XmlNode[] = [];
   for (const { relation, id } of relations) {
     const defaultStyle = options.edgeStyle ?? EDGE_STYLE;
     const templateStyle = relation.type === undefined ? undefined : options.edgeStyles?.get(relation.type);
@@ -499,7 +577,9 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     }
     attrs.source = relation.from;
     attrs.target = relation.to;
+    edges.push(cell);
   }
+  spaceParallelEdges(edges, byId);
 
   rootNode.root = cells;
   return { svg: serialize(tree, existing), needsLayout, removed };
