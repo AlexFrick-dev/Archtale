@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
-import { DEFAULT_LINK_TYPE, relationId, type Block, type Element } from "./parse.js";
+import { DEFAULT_LINK_TYPE, relationId, relationKey, type Block, type Element, type Relation } from "./parse.js";
 
 const WIDTH = 140;
 const HEIGHT = 60;
@@ -185,10 +186,33 @@ function placeNew(element: Element, block: Block, cells: XmlNode[], size: { widt
   return { x, y };
 }
 
-function assertUniqueIds(block: Block): void {
+function identifyRelations(relations: Relation[]) {
+  const seen = new Set<string>();
+  const counts = new Map<string, number>();
+  const unique = relations.filter((relation) => {
+    if (relation.id !== undefined) return true;
+    const key = relationKey(relation);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const baseId = relationId(relation);
+    counts.set(baseId, (counts.get(baseId) ?? 0) + 1);
+    return true;
+  });
+  return unique.map((relation) => {
+    const baseId = relationId(relation);
+    if (relation.id !== undefined) return { relation, id: baseId };
+
+    const hash = createHash("sha256").update(relation.label ?? "").digest("hex").slice(0, 16);
+    const parallelId = `${baseId}#${hash}`;
+    return counts.get(baseId)! > 1
+      ? { relation, id: parallelId, alternateId: baseId }
+      : { relation, id: baseId, alternateId: parallelId };
+  });
+}
+
+function assertUniqueIds(block: Block, relationIds: string[]): void {
   const seen = new Set(block.elements.map((e) => e.id));
-  for (const relation of block.relations) {
-    const id = relationId(relation);
+  for (const id of relationIds) {
     if (seen.has(id)) throw new Error(`блок ${block.id}: повторяется id «${id}», задайте связи [id]`);
     seen.add(id);
   }
@@ -355,7 +379,9 @@ function instantiate(figure: Figure, element: Element, width: number, height: nu
  * модели (`archtale="custom"`), остаётся как есть, обновляется только подпись.
  */
 export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOptions = {}): MergeResult {
-  assertUniqueIds(block);
+  const relations = identifyRelations(block.relations);
+  const relationIds = relations.map((r) => r.id);
+  assertUniqueIds(block, relationIds);
   const builtin = readFigure(newFigureSvg(DEFAULT_TYPE));
   const figureFor = (element: Element) =>
     options.figures?.get(element.type ?? DEFAULT_TYPE) ?? options.figures?.get(DEFAULT_TYPE) ?? builtin;
@@ -364,7 +390,29 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
   const rootNode = pageRoot(tree);
   let cells: XmlNode[] = rootNode.root;
 
-  const wanted = new Set([...block.elements.map((e) => e.id), ...block.relations.map(relationId)]);
+  const wanted = new Set([...block.elements.map((e) => e.id), ...relationIds]);
+
+  // При переходе между одной и несколькими стрелками переносим ячейку с той же подписью.
+  const existingById = new Map(cells.map((cell) => [cell[ATTRS]?.id, cell]));
+  const renamed = new Map<string, string>();
+  for (const { relation, id, alternateId } of relations) {
+    if (alternateId === undefined || wanted.has(alternateId) || existingById.has(id)) continue;
+    const cell = existingById.get(alternateId);
+    if (!cell || cell[ATTRS]["model-id"] !== alternateId || cellAttrs(cell).edge !== "1") continue;
+    if ((cell[ATTRS].label ?? "") !== (relation.label ?? "")) continue;
+    cell[ATTRS].id = id;
+    cell[ATTRS]["model-id"] = id;
+    renamed.set(alternateId, id);
+  }
+  if (renamed.size) {
+    for (const cell of cells) {
+      const attrs = cellAttrs(cell);
+      for (const ref of ["parent", "source", "target"]) {
+        const id = renamed.get(attrs[ref]);
+        if (id !== undefined) attrs[ref] = id;
+      }
+    }
+  }
 
   // Удаление: только модельные ячейки, вместе со всем, что внутри них.
   const removed = cells
@@ -431,8 +479,7 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     cells.splice(cells.indexOf(anchor) + 1, 0, ...content);
   }
 
-  for (const relation of block.relations) {
-    const id = relationId(relation);
+  for (const { relation, id } of relations) {
     const defaultStyle = options.edgeStyle ?? EDGE_STYLE;
     const templateStyle = relation.type === undefined ? undefined : options.edgeStyles?.get(relation.type);
     let cell = byId(id);

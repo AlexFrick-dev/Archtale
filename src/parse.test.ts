@@ -26,9 +26,9 @@ test("разные id — разные схемы", () => {
   assert.deepEqual(result.map((d) => d.id), ["s1", "s2"]);
 });
 
-test("связь, повторённая в другом блоке, не дублируется", () => {
-  const result = diagrams(fence("model s", "a -> b: раз") + fence("model s", "a -> b: раз\nb -> c"));
-  assert.equal(result[0].relations.length, 2);
+test("точный повтор связи из другого блока объединяется, другая подпись образует отдельную связь", () => {
+  const result = diagrams(fence("model s", "a -> b: раз") + fence("model s", "a -> b: раз\na -> b: два"));
+  assert.deepEqual(result[0].relations.map((r) => r.label), ["раз", "два"]);
 });
 
 test("явный id собирает блоки из разных файлов, блоки без id — нет", () => {

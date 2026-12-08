@@ -201,6 +201,14 @@ test("фон по умолчанию не задаётся, ручной сох�
   assert.match(decode(mergeDrawioSvg(block("a -> b"), manual).svg), /background="#ffeeaa"/);
 });
 
-test("две одинаковые связи без [id] — ошибка", () => {
-  assert.throws(() => mergeDrawioSvg(block("a -> b: раз\na -> b: два")), /задайте связи \[id\]/);
+test("параллельные связи различаются по подписи, сохраняется стиль существующей стрелки", () => {
+  const first = mergeDrawioSvg(block("a -> b: раз"), undefined, { edgeStyle: "dashed=1;" }).svg;
+  const model = block("a -> b: два\na -> b: раз\na -> b: раз");
+  const merged = mergeDrawioSvg(model, first).svg;
+  const xml = decode(merged);
+  assert.match(xml, /label="раз" id="a&gt;b#[0-9a-f]{16}"[^>]*><mxCell style="dashed=1;"/);
+  assert.match(xml, /label="два" id="a&gt;b#[0-9a-f]{16}"/);
+  assert.equal((xml.match(/edge="1"/g) ?? []).length, 2);
+  assert.deepEqual(mergeDrawioSvg(block("a -> b: раз\na -> b: два"), merged).removed, []);
+  assert.match(decode(mergeDrawioSvg(block("a -> b: раз"), merged).svg), /id="a&gt;b"[^>]*><mxCell style="dashed=1;"/);
 });

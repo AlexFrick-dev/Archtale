@@ -50,14 +50,14 @@ test("упомянут один раз", () => {
   assert.ok(!result.includes("упомянут один раз «x»"));
 });
 
-test("одна связь с разными подписями; разные типы связи — разные связи", () => {
+test("разные подписи у одного явного id; неявные связи различаются по подписи", () => {
   assert.ok(
-    messages(source("a.md", "x -> y: раз"), source("b.md", "x -> y: два")).includes(
-      "разные подписи у связи «x>y»",
+    messages(source("a.md", "[xy] x -> y: раз"), source("b.md", "[xy] x -> y: два")).includes(
+      "разные подписи у связи «xy»",
     ),
   );
   assert.ok(
-    !messages(source("a.md", "x -flows-> y: раз"), source("b.md", "x -serves-> y: два")).some((m) =>
+    !messages(source("a.md", "x -flows-> y: раз"), source("b.md", "x -flows-> y: два")).some((m) =>
       m.startsWith("разные подписи"),
     ),
   );
@@ -92,14 +92,14 @@ test("тег на неизвестную схему и тег без схемы 
 test("на разных схемах подписи одной связи могут отличаться", () => {
   const blocks = (file: string, md: string) => ({ file, blocks: parseMarkdown(md, "f", file) });
   const twoDiagrams = check([
-    blocks("a.md", "```model one\nxx -> yy: кратко\n```\n\n```model\nxx -> yy: подробно\n```\n"),
+    blocks("a.md", "```model one\n[xy] xx -> yy: кратко\n```\n\n```model\n[xy] xx -> yy: подробно\n```\n"),
   ]).map((i) => i.message);
   assert.ok(!twoDiagrams.some((m) => m.startsWith("разные подписи")));
   const oneDiagram = check([
-    blocks("a.md", "```model one\nxx -> yy: раз\n```\n"),
-    blocks("b.md", "```model one\nxx -> yy: два\n```\n"),
+    blocks("a.md", "```model one\n[xy] xx -> yy: раз\n```\n"),
+    blocks("b.md", "```model one\n[xy] xx -> yy: два\n```\n"),
   ]).map((i) => i.message);
-  assert.ok(oneDiagram.includes("разные подписи у связи «xx>yy»"));
+  assert.ok(oneDiagram.includes("разные подписи у связи «xy»"));
 });
 
 test("элемент без типа и похожие типы", () => {

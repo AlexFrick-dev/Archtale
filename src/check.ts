@@ -1,4 +1,4 @@
-import { relationId, type Block, type DiagramTag } from "./parse.js";
+import type { Block, DiagramTag } from "./parse.js";
 
 export interface SourceFile {
   file: string;
@@ -55,12 +55,12 @@ export function check(sources: SourceFile[]): Issue[] {
   );
   const relations = sources.flatMap(({ file, blocks }) =>
     blocks.flatMap((block) =>
-      block.relations.map((r) => ({
+      block.relations.flatMap((r) => r.id === undefined ? [] : [{
         ...r,
         file,
-        relId: relationId(r),
+        relId: r.id,
         diagram: block.explicit ? `id:${block.id}` : `file:${file}`,
-      })),
+      }]),
     ),
   );
   const elements = groupBy(mentions, (m) => m.id);
@@ -89,7 +89,7 @@ export function check(sources: SourceFile[]): Issue[] {
     }
   }
 
-  // Подпись описывает связь в контексте истории: на разных схемах она может отличаться.
+  // Разные подписи конфликтуют только у связи с одним явным id на одной схеме.
   for (const group of groupBy(relations, (r) => `${r.diagram}|${r.relId}`).values()) {
     conflict("разные подписи у связи", group[0].relId, group.map((r) => ({ ...r, value: r.label })));
   }

@@ -45,8 +45,11 @@ export class ParseError extends Error {
   }
 }
 
-/** id связи по концепту: явный `[id]` или `from>type>to`. */
+/** Базовый id связи: явный `[id]` или `from>type>to`. */
 export const relationId = (r: Relation) => r.id ?? [r.from, r.type, r.to].filter(Boolean).join(">");
+
+/** При объединении блоков связи без явного id различаются и по подписи. */
+export const relationKey = (r: Relation) => JSON.stringify([relationId(r), r.id === undefined ? r.label ?? "" : null]);
 
 /** Файл стиля новых стрелок лежит среди файлов типов, поэтому имя занято. */
 export const DEFAULT_LINK_TYPE = "default-link";
@@ -119,10 +122,10 @@ export function groupIntoDiagrams(blocks: Block[]): Block[] {
         diagram.elements.push({ ...element });
       }
     }
-    const seen = new Set(diagram.relations.map(relationId));
+    const seen = new Set(diagram.relations.map(relationKey));
     diagram.relations = [
       ...diagram.relations,
-      ...block.relations.filter((r) => !seen.has(relationId(r))),
+      ...block.relations.filter((r) => !seen.has(relationKey(r))),
     ];
     diagram.mentions = [...diagram.mentions, ...block.mentions];
     diagram.errors = [...diagram.errors, ...block.errors];
