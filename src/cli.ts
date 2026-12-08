@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import { CARD, CARD_FILE } from "./card.js";
@@ -48,6 +48,8 @@ function diagramPath(root: string, file: string, id?: string): string {
 
 const TYPES_DIR = "archtale-types";
 const DRAWIO_SVG = ".drawio.svg";
+const FIGURE_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.drawio\.svg$/;
+const LINK_FILE = /^arrow-[a-z]+\.drawio\.svg$/;
 const IMAGE =/^!\[[^\]]*\]\([^)]*\)\s*$/;
 
 /** Поддерживает под каждым тегом строку с картинкой; остальной текст не меняется. */
@@ -88,6 +90,15 @@ const readIfExists = (file: string) =>
     throw error;
   });
 
+async function removeUnusedTemplates(dir: string, pattern: RegExp, used: ReadonlySet<string>) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isFile() || !pattern.test(entry.name) || used.has(entry.name)) continue;
+    const file = path.join(dir, entry.name);
+    await rm(file, { force: true });
+    console.log(`удалён неиспользуемый шаблон: ${file}`);
+  }
+}
+
 async function generate(dir: string, options: { drawio?: string; strict?: boolean }) {
   const drawio = resolveDrawio(options.drawio);
   const sources = await loadSources(dir);
@@ -98,7 +109,8 @@ async function generate(dir: string, options: { drawio?: string; strict?: boolea
     const error = blocks.flatMap((b) => b.errors)[0];
     if (error) throw new Error(`${file}:${error.line}: ${error.message}`);
   }
-  const diagrams = groupIntoDiagrams(sources.flatMap((s) => s.blocks));
+  const blocks = sources.flatMap((s) => s.blocks);
+  const diagrams = groupIntoDiagrams(blocks);
   const targets = new Map<string, Block>();
   for (const block of diagrams) {
     const out = diagramPath(dir, block.file, block.explicit ? block.id : undefined);
@@ -118,7 +130,7 @@ async function generate(dir: string, options: { drawio?: string; strict?: boolea
 
   let pending = 0;
 
-  // Файлы типов: новые создаются один раз, готовые принадлежат человеку и не перезаписываются.
+  // Пока тип используется, его файл принадлежит человеку и не перезаписывается.
   const typesDir = path.join(dir, TYPES_DIR);
   await mkdir(typesDir, { recursive: true });
   const types = new Set([
@@ -144,30 +156,44 @@ async function generate(dir: string, options: { drawio?: string; strict?: boolea
   }
   if (added.length) console.log(`новые типы: ${added.join(", ")} -> ${typesDir}`);
 
-  const linkFile = path.join(typesDir, `${DEFAULT_LINK_TYPE}${DRAWIO_SVG}`);
-  let linkSvg = await readIfExists(linkFile);
-  if (linkSvg === undefined) {
-    linkSvg = newLinkSvg();
-    await writeFile(linkFile, linkSvg);
-    if (!(await renderInPlace(linkFile, drawio))) pending++;
-  }
-  let edgeStyle: string;
-  try {
-    edgeStyle = readLinkStyle(linkSvg);
-  } catch (error) {
-    throw new Error(`${linkFile}: ${(error as Error).message}`);
+  async function loadLinkStyle(file: string, type: string, initialStyle?: string): Promise<string> {
+    let svg = await readIfExists(file);
+    if (svg === undefined) {
+      svg = newLinkSvg(type, initialStyle);
+      await writeFile(file, svg);
+      if (!(await renderInPlace(file, drawio))) pending++;
+    }
+    try {
+      return readLinkStyle(svg);
+    } catch (error) {
+      throw new Error(`${file}: ${(error as Error).message}`);
+    }
   }
 
-  const unused = (await readdir(typesDir))
-    .filter((name) => name.endsWith(DRAWIO_SVG))
-    .map((name) => name.slice(0, -DRAWIO_SVG.length))
-    .filter((type) => !types.has(type) && type !== DEFAULT_LINK_TYPE);
-  if (unused.length) console.log(`не используются типы: ${unused.join(", ")}`);
+  const linksDir = path.join(typesDir, "links");
+  await mkdir(linksDir, { recursive: true });
+  const defaultLinkName = `${DEFAULT_LINK_TYPE}${DRAWIO_SVG}`;
+  const defaultLinkFile = path.join(linksDir, defaultLinkName);
+  if ((await readIfExists(defaultLinkFile)) === undefined) {
+    await rename(path.join(typesDir, defaultLinkName), defaultLinkFile).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
+  const edgeStyle = await loadLinkStyle(defaultLinkFile, DEFAULT_LINK_TYPE);
+
+  const edgeStyles = new Map<string, string>();
+  const linkTypes = new Set(blocks.flatMap((b) => b.relations.flatMap((r) => r.type ?? [])));
+  const linkFiles = new Set<string>();
+  for (const type of [...linkTypes].sort()) {
+    const name = `arrow-${type}${DRAWIO_SVG}`;
+    linkFiles.add(name);
+    edgeStyles.set(type, await loadLinkStyle(path.join(linksDir, name), type, edgeStyle));
+  }
 
   for (const [out, block] of targets) {
     await mkdir(path.dirname(out), { recursive: true });
     const existing = await readIfExists(out);
-    const { svg, needsLayout, removed } = mergeDrawioSvg(block, existing, { figures, edgeStyle });
+    const { svg, needsLayout, removed } = mergeDrawioSvg(block, existing, { figures, edgeStyle, edgeStyles });
     await writeFile(out, svg);
     if (!(await renderInPlace(out, drawio))) pending++;
     console.log(`${block.file}:${block.line} -> ${out}`);
@@ -192,8 +218,20 @@ async function generate(dir: string, options: { drawio?: string; strict?: boolea
 
   if (pending) {
     console.warn(`draw.io не найден: ${pending} схем ждут рендера`);
-    if (options.strict) process.exitCode = 1;
+    if (options.strict) {
+      process.exitCode = 1;
+      return;
+    }
   }
+
+  // Объявление может быть в блоке без связей, который не образует схему.
+  const figureFiles = new Set([
+    `${DEFAULT_TYPE}${DRAWIO_SVG}`,
+    defaultLinkName,
+    ...blocks.flatMap((b) => b.mentions.flatMap((m) => m.type ? [`${m.type}${DRAWIO_SVG}`] : [])),
+  ]);
+  await removeUnusedTemplates(typesDir, FIGURE_FILE, figureFiles);
+  await removeUnusedTemplates(linksDir, LINK_FILE, linkFiles);
 }
 
 const program = new Command("archtale");

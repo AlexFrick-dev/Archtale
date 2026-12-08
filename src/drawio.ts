@@ -39,8 +39,9 @@ export interface Figure {
 
 export interface MergeOptions {
   figures?: Map<string, Figure>;
-  /** Стиль новых стрелок; уже нарисованные его не получают. */
+  /** Стиль по умолчанию для новых стрелок без типа. */
   edgeStyle?: string;
+  edgeStyles?: ReadonlyMap<string, string>;
 }
 
 const escapeAttr = (text: string) =>
@@ -208,7 +209,7 @@ export function newFigureSvg(type: string): string {
 }
 
 /** Файл стиля стрелок: одна стрелка без концов, дальше её настраивает человек. */
-export function newLinkSvg(): string {
+export function newLinkSvg(type = DEFAULT_LINK_TYPE, style = EDGE_STYLE): string {
   const point = (x: number, as: string) => ({ mxPoint: [], [ATTRS]: { x: String(x), y: "30", as } });
   const link = {
     mxCell: [
@@ -218,9 +219,9 @@ export function newLinkSvg(): string {
       },
     ],
     // Подпись-образец: без неё в draw.io нечего настраивать. На схемы текст не переносится.
-    [ATTRS]: { id: "link", value: "подпись", style: EDGE_STYLE, edge: "1", parent: "1" },
+    [ATTRS]: { id: "link", value: "подпись", style, edge: "1", parent: "1" },
   };
-  return serialize(emptyFile(DEFAULT_LINK_TYPE, [link]));
+  return serialize(emptyFile(type, [link]));
 }
 
 /** Берёт из файла только стиль: подпись и концы стрелки задаёт модель. */
@@ -229,6 +230,37 @@ export function readLinkStyle(svg: string): string {
   const edges = root.filter((c) => cellAttrs(c).edge === "1");
   if (edges.length !== 1) throw new Error(`в файле стиля нужна ровно одна стрелка, найдено: ${edges.length}`);
   return cellAttrs(edges[0]).style ?? "";
+}
+
+/** Свойство, отличающееся от прошлого шаблона, считается ручной правкой. */
+function syncLinkStyle(current: string, previous: string, next: string): string {
+  if (previous === next) return current;
+  if (current === previous) return next;
+
+  const entries = (style: string) => {
+    const properties = new Map<string, string>();
+    for (const token of style.split(";").filter(Boolean)) {
+      const equals = token.indexOf("=");
+      const key = equals === -1 ? token : token.slice(0, equals + 1);
+      properties.set(key, token);
+    }
+    return properties;
+  };
+  const actual = entries(current);
+  const before = entries(previous);
+  const after = entries(next);
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    if (actual.get(key) !== before.get(key)) continue;
+    const token = after.get(key);
+    if (token === undefined) actual.delete(key);
+    else actual.set(key, token);
+  }
+  // В draw.io начальная «;» отключает наследование стандартного стиля.
+  const skipDefault = current.startsWith(";") === previous.startsWith(";")
+    ? next.startsWith(";")
+    : current.startsWith(";");
+  const style = [...actual.values()].join(";");
+  return `${skipDefault ? ";" : ""}${style}${style ? ";" : ""}`;
 }
 
 /** Читает файл типа: все ячейки, кроме служебных и слоёв. Габариты — по фигурам верхнего уровня. */
@@ -401,14 +433,25 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
 
   for (const relation of block.relations) {
     const id = relationId(relation);
+    const defaultStyle = options.edgeStyle ?? EDGE_STYLE;
+    const templateStyle = relation.type === undefined ? undefined : options.edgeStyles?.get(relation.type);
     let cell = byId(id);
     if (!cell) {
-      cell = makeCell(id, { style: options.edgeStyle ?? EDGE_STYLE, edge: "1", parent: "1" }, { relative: "1" });
+      cell = makeCell(id, { style: defaultStyle, edge: "1", parent: "1" }, { relative: "1" });
       cells.push(cell);
     }
     update(cell, id, relation.label ?? "");
-    cellAttrs(cell).source = relation.from;
-    cellAttrs(cell).target = relation.to;
+    const attrs = cellAttrs(cell);
+    const previousStyle = cell[ATTRS]["tpl-style"];
+    if (templateStyle !== undefined) {
+      attrs.style = syncLinkStyle(attrs.style ?? "", previousStyle ?? defaultStyle, templateStyle);
+      cell[ATTRS]["tpl-style"] = templateStyle;
+    } else if (relation.type === undefined && previousStyle !== undefined) {
+      attrs.style = syncLinkStyle(attrs.style ?? "", previousStyle, defaultStyle);
+      delete cell[ATTRS]["tpl-style"];
+    }
+    attrs.source = relation.from;
+    attrs.target = relation.to;
   }
 
   rootNode.root = cells;
