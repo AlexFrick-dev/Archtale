@@ -11,6 +11,10 @@ const PARALLEL_EDGE_GAP = 32;
 const NODE_STYLE = "rounded=1;whiteSpace=wrap;html=1;";
 const EDGE_STYLE = "rounded=0;html=1;endArrow=block;";
 const ANCHOR_STYLE = "group;";
+const BACKGROUND_ID = "archtale:background";
+const BACKGROUND_PADDING = 20;
+const BACKGROUND_STYLE =
+  "rounded=0;whiteSpace=wrap;html=1;fillStyle=dashed;fillColor=light-dark(#E5E5E5,#969696);gradientColor=none;strokeColor=#E5E5E5;";
 
 export const DEFAULT_TYPE = "default";
 
@@ -117,11 +121,11 @@ function readFile(svg: string): XmlNode[] {
   return tree;
 }
 
-const pageRoot = (tree: XmlNode[]): XmlNode => {
+const pageGraph = (tree: XmlNode[]): XmlNode => {
   const page = tree.find((n) => tagOf(n) === "mxfile")!.mxfile.find((n: XmlNode) => tagOf(n) === "diagram");
-  const graph = page.diagram.find((n: XmlNode) => tagOf(n) === "mxGraphModel");
-  return graph.mxGraphModel.find((n: XmlNode) => tagOf(n) === "root");
+  return page.diagram.find((n: XmlNode) => tagOf(n) === "mxGraphModel");
 };
+const pageRoot = (tree: XmlNode[]): XmlNode => child(pageGraph(tree), "root");
 
 const serialize = (tree: XmlNode[], existing?: string) => {
   const content = escapeAttr(builder.build(tree));
@@ -313,6 +317,69 @@ export function readFigure(svg: string): Figure {
 
 const round = (value: number) => String(Math.round(value * 100) / 100);
 
+/** Убираем фон на время раскладки, иначе он занимает всё свободное место между фигурами. */
+function takeBackground(cells: XmlNode[]): XmlNode | undefined {
+  let index = cells.findIndex((c) => c[ATTRS]?.id === BACKGROUND_ID);
+  if (index < 0) {
+    // На старых схемах такой же прямоугольник мог быть нарисован вручную.
+    index = cells.findIndex((c) => cellAttrs(c).parent === "1");
+    if (index < 0) return;
+    const cell = cells[index];
+    const attrs = cellAttrs(cell);
+    if (!cell.mxCell || attrs.vertex !== "1" || attrs.value || attrs.style !== BACKGROUND_STYLE) return;
+  }
+  return cells.splice(index, 1)[0];
+}
+
+/** Учитываем фигуры верхнего уровня и изгибы стрелок, включая ручные. */
+function diagramBounds(cells: XmlNode[]) {
+  const layers = new Set(cells.filter((c) => cellAttrs(c).parent === "0").map((c) => c[ATTRS].id));
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const include = (x: number, y: number, width = 0, height = 0) => {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + width);
+    bottom = Math.max(bottom, y + height);
+  };
+  for (const cell of cells) {
+    const attrs = cellAttrs(cell);
+    if (!layers.has(attrs.parent)) continue;
+    if (attrs.vertex === "1") {
+      const { x, y, width, height } = geometryOf(cell);
+      include(x, y, width, height);
+    }
+    if (attrs.edge !== "1") continue;
+    const geometry = child(cellOf(cell), "mxGeometry");
+    for (const part of geometry?.mxGeometry ?? []) {
+      const { as, x = 0, y = 0 } = part[ATTRS] ?? {};
+      if (as === "points") {
+        for (const point of part.Array ?? []) include(Number(point[ATTRS]?.x ?? 0), Number(point[ATTRS]?.y ?? 0));
+      } else if ((as === "sourcePoint" && !attrs.source) || (as === "targetPoint" && !attrs.target)) {
+        include(Number(x), Number(y));
+      }
+    }
+  }
+  return left === Infinity ? undefined : { left, top, right, bottom };
+}
+
+function addBackground(cells: XmlNode[], background?: XmlNode): void {
+  const bounds = diagramBounds(cells);
+  if (!bounds) return;
+  // Сохраняем ручные поля, расширяем прямоугольник только при выходе за его границы.
+  const old = background && background[ATTRS].id !== BACKGROUND_ID ? geometryOf(background) : undefined;
+  const x = old && bounds.left >= old.x ? old.x : bounds.left - BACKGROUND_PADDING;
+  const y = old && bounds.top >= old.y ? old.y : bounds.top - BACKGROUND_PADDING;
+  const right = old && bounds.right <= old.x + old.width ? old.x + old.width : bounds.right + BACKGROUND_PADDING;
+  const bottom = old && bounds.bottom <= old.y + old.height ? old.y + old.height : bounds.bottom + BACKGROUND_PADDING;
+  const geometry = { x: round(x), y: round(y), width: round(right - x), height: round(bottom - y), as: "geometry" };
+  const cell = background ?? {
+    mxCell: [{ mxGeometry: [], [ATTRS]: geometry }],
+    [ATTRS]: { id: BACKGROUND_ID, value: "", style: BACKGROUND_STYLE, vertex: "1", parent: "1" },
+  };
+  if (background) Object.assign(geometryAttrs(background)!, geometry);
+  cells.splice(cells.findIndex((c) => c[ATTRS].id === "1") + 1, 0, cell);
+}
+
 /** Подменяет только точку маршрута, добавленную генератором. */
 function setAutoWaypoint(edge: XmlNode, point?: { x: string; y: string }): void {
   const previous = edge[ATTRS]["auto-waypoint"];
@@ -464,8 +531,12 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     options.figures?.get(element.type ?? DEFAULT_TYPE) ?? options.figures?.get(DEFAULT_TYPE) ?? builtin;
 
   const tree = existing ? readFile(existing) : emptyFile(block.id);
-  const rootNode = pageRoot(tree);
+  const graph = pageGraph(tree);
+  // Между штрихами прямоугольника видна страница. Прозрачная страница пропускает фон сайта.
+  (graph[ATTRS] ??= {}).background ??= "light-dark(#ffffff, #121212)";
+  const rootNode = child(graph, "root");
   let cells: XmlNode[] = rootNode.root;
+  const background = takeBackground(cells);
 
   const wanted = new Set([...block.elements.map((e) => e.id), ...relationIds]);
 
@@ -580,6 +651,7 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     edges.push(cell);
   }
   spaceParallelEdges(edges, byId);
+  addBackground(cells, background);
 
   rootNode.root = cells;
   return { svg: serialize(tree, existing), needsLayout, removed };

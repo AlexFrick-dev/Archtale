@@ -193,8 +193,40 @@ test("стиль подписи приходит со стилем стрелк�
   assert.doesNotMatch(xml, /образец/);
 });
 
-test("фон по умолчанию не задаётся, ручной сохраняется", () => {
-  assert.doesNotMatch(decode(mergeDrawioSvg(block("a -> b")).svg), /background=/);
+test("фон лежит под фигурами и меняет размер, не сдвигая новые элементы", () => {
+  const first = mergeDrawioSvg(block("a -> b")).svg;
+  const xml = decode(first);
+  assert.match(xml, /background="light-dark\(#ffffff, #121212\)"/);
+  assert.match(xml, /<mxCell id="1" parent="0"\/><mxCell id="archtale:background"/);
+  assert.match(xml, /fillStyle=dashed;fillColor=light-dark\(#E5E5E5,#969696\);gradientColor=none;strokeColor=#E5E5E5;/);
+  assert.match(xml, /<mxGeometry x="-20" y="-20" width="440" height="100"/);
+  const expanded = mergeDrawioSvg(block("a -> b\nb -> c"), first);
+  assert.deepEqual(expanded.needsLayout, ["c"]);
+  assert.match(decode(expanded.svg), /<mxGeometry x="520" y="0"/);
+  assert.match(decode(expanded.svg), /<mxGeometry x="-20" y="-20" width="700" height="100"/);
+  const reduced = mergeDrawioSvg(block("a -> b"), expanded.svg);
+  assert.equal(reduced.svg, first);
+});
+
+test("ручной фон с той же штриховкой сохраняет поля и не дублируется", () => {
+  const manual = `<mxCell id="manual" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillStyle=dashed;fillColor=light-dark(#E5E5E5,#969696);gradientColor=none;strokeColor=#E5E5E5;" value="" vertex="1"><mxGeometry height="100" width="600" x="-30" y="-10" as="geometry"/></mxCell>`;
+  const existing = file(manual + anchor("a", 0) + anchor("b", 260));
+  const first = mergeDrawioSvg(block("a -> b"), existing).svg;
+  assert.ok(decode(first).includes(manual));
+  const xml = decode(mergeDrawioSvg(block("a -> b\nb -> c"), first).svg);
+  assert.doesNotMatch(xml, /archtale:background/);
+  assert.match(xml, /height="100" width="710" x="-30" y="-10"/);
+  assert.match(xml, /<mxGeometry x="520" y="7"/);
+});
+
+test("фон учитывает изгиб стрелки за границами фигур", () => {
+  const edge = `<mxCell id="arrow" edge="1" parent="1" source="a" target="b"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="0" y="-100"/></Array></mxGeometry></mxCell>`;
+  const existing = file(anchor("a", -200) + anchor("b", 100) + edge);
+  const xml = decode(mergeDrawioSvg(block("a -> b"), existing).svg);
+  assert.match(xml, /<mxGeometry x="-220" y="-120" width="480" height="207"/);
+});
+
+test("заданный вручную цвет страницы сохраняется", () => {
   const manual = `<svg content="${escape(
     `<mxfile><diagram id="b" name="b"><mxGraphModel background="#ffeeaa"><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>`,
   )}"></svg>`;
