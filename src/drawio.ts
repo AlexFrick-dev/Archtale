@@ -7,6 +7,7 @@ const WIDTH = 140;
 const HEIGHT = 60;
 const GAP = 120;
 const PARALLEL_EDGE_GAP = 32;
+const EDGE_LABEL_LIMIT = 25;
 
 const NODE_STYLE = "rounded=1;whiteSpace=wrap;html=1;";
 const EDGE_STYLE = "rounded=0;html=1;endArrow=block;";
@@ -25,7 +26,8 @@ const CONTENT = /\scontent="([^"]*)"/;
 type XmlNode = Record<string, any>;
 
 const xmlOptions = { ignoreAttributes: false, attributeNamePrefix: "", preserveOrder: true };
-const parser = new XMLParser({ ...xmlOptions, parseTagValue: false, parseAttributeValue: false });
+// htmlEntities включает декодирование числовых ссылок, в том числе переноса &#xa; из draw.io.
+const parser = new XMLParser({ ...xmlOptions, parseTagValue: false, parseAttributeValue: false, htmlEntities: true });
 const builder = new XMLBuilder({ ...xmlOptions, suppressEmptyNode: true, suppressBooleanAttributes: false });
 
 export interface MergeResult {
@@ -128,7 +130,8 @@ const pageGraph = (tree: XmlNode[]): XmlNode => {
 const pageRoot = (tree: XmlNode[]): XmlNode => child(pageGraph(tree), "root");
 
 const serialize = (tree: XmlNode[], existing?: string) => {
-  const content = escapeAttr(builder.build(tree));
+  // В XML-атрибуте обычный перевод строки при чтении превращается в пробел.
+  const content = escapeAttr(builder.build(tree).replace(/\n/g, "&#xa;"));
   return existing
     ? existing.replace(CONTENT, () => ` content="${content}"`)
     : `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" content="${content}"></svg>\n`;
@@ -189,6 +192,23 @@ function placeNew(element: Element, block: Block, cells: XmlNode[], size: { widt
   }
   while (overlapsAny(topLevel, x, y, size)) y += size.height + GAP;
   return { x, y };
+}
+
+/** Переносы нужны только на рисунке. Идентификатор связи зависит от исходной подписи. */
+function wrapEdgeLabel(label: string): string {
+  const chars = Array.from(label);
+  const lines: string[] = [];
+  let start = 0;
+  while (chars.length - start > EDGE_LABEL_LIMIT) {
+    let end = start + EDGE_LABEL_LIMIT;
+    while (end > start && !/\s/.test(chars[end])) end--;
+    if (end === start) end = start + EDGE_LABEL_LIMIT;
+    lines.push(chars.slice(start, end).join("").trimEnd());
+    start = end;
+    while (start < chars.length && /\s/.test(chars[start])) start++;
+  }
+  lines.push(chars.slice(start).join(""));
+  return lines.join("\n");
 }
 
 function identifyRelations(relations: Relation[]) {
@@ -547,7 +567,9 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     if (alternateId === undefined || wanted.has(alternateId) || existingById.has(id)) continue;
     const cell = existingById.get(alternateId);
     if (!cell || cell[ATTRS]["model-id"] !== alternateId || cellAttrs(cell).edge !== "1") continue;
-    if ((cell[ATTRS].label ?? "") !== (relation.label ?? "")) continue;
+    const stored = cell[ATTRS].label ?? "";
+    const label = relation.label ?? "";
+    if (stored !== label && stored !== wrapEdgeLabel(label)) continue;
     cell[ATTRS].id = id;
     cell[ATTRS]["model-id"] = id;
     renamed.set(alternateId, id);
@@ -636,7 +658,7 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
       cell = makeCell(id, { style: defaultStyle, edge: "1", parent: "1" }, { relative: "1" });
       cells.push(cell);
     }
-    update(cell, id, relation.label ?? "");
+    update(cell, id, wrapEdgeLabel(relation.label ?? ""));
     const attrs = cellAttrs(cell);
     const previousStyle = cell[ATTRS]["tpl-style"];
     if (templateStyle !== undefined) {

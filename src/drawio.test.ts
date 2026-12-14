@@ -233,6 +233,35 @@ test("заданный вручную цвет страницы сохраняе
   assert.match(decode(mergeDrawioSvg(block("a -> b"), manual).svg), /background="#ffeeaa"/);
 });
 
+test("перенос по словам ограничивает подпись связи 25 символами и не меняет модель и фигуры", () => {
+  const label = "подписывается на значения по opc.tcp";
+  const model = block(`a "${label}" -> b: ${label}`);
+  const { svg } = mergeDrawioSvg(model);
+  const xml = decode(svg);
+  assert.match(xml, /label="подписывается на значения&#xa;по opc.tcp"/);
+  assert.ok(xml.includes(`value="${label}"`));
+  assert.equal(model.relations[0].label, label);
+  assert.equal(mergeDrawioSvg(model, svg).svg, svg);
+});
+
+test("ровно 25 символов остаются на одной строке, более длинное слово делится без дефиса", () => {
+  const word = "1234567890123456789012345";
+  const xml = decode(mergeDrawioSvg(block(`a -> b: ${word}\nb -> c: ${word}${word}x & y`)).svg);
+  assert.ok(xml.includes(`label="${word}"`));
+  assert.ok(xml.includes(`label="${word}&#xa;${word}&#xa;x &amp; y"`));
+});
+
+test("при смене числа стрелок сохраняется стиль связи с длинной подписью до и после переноса", () => {
+  const line = "a -> b: настраивает сигналы и серверы по HTTP";
+  const first = mergeDrawioSvg(block(line), undefined, { edgeStyle: "dashed=1;" }).svg;
+  for (const existing of [first, first.replace("&amp;#xa;", " ")]) {
+    const parallel = mergeDrawioSvg(block(line + "\na -> b: другая связь"), existing);
+    assert.deepEqual(parallel.removed, []);
+    const single = mergeDrawioSvg(block(line), parallel.svg);
+    assert.match(decode(single.svg), /id="a&gt;b"[^>]*><mxCell style="dashed=1;"/);
+  }
+});
+
 test("параллельные связи различаются по подписи, сохраняется стиль существующей стрелки", () => {
   const first = mergeDrawioSvg(block("a -> b: раз"), undefined, { edgeStyle: "dashed=1;" }).svg;
   const model = block("a -> b: два\na -> b: раз\na -> b: раз");
