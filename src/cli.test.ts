@@ -30,3 +30,13 @@ test("check --fail-on-error возвращает код 1 при ошибке с
   assert.match(result.stdout, /warning: упомянут один раз «db»/);
   assert.match(result.stdout, /error: разные имена у «site»/);
 });
+
+test("check --github указывает строки предупреждения и обе стороны конфликта", (t) => {
+  const model = 'db "База" [database]\nsite "Сайт 100%" [app]\nsite "Витрина" [app]';
+  const result = runCheck(t, model, "--fail-on-error", "--github");
+
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /^::warning file=.+\/a\.md,line=2::упомянут один раз «db»$/m);
+  assert.match(result.stdout, /^::error file=.+\/a\.md,line=3::разные имена у «site» — Сайт 100%25$/m);
+  assert.match(result.stdout, /^::error file=.+\/a\.md,line=4::разные имена у «site» — Витрина$/m);
+});

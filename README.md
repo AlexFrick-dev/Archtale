@@ -72,6 +72,7 @@ archtale check       # показать расхождения в модели
 | Опция | Команда | Назначение |
 |---|---|---|
 | `--fail-on-error` | `check` | ненулевой код выхода при ошибках модели |
+| `--github` | `check` | вывод замечаний в формате аннотаций GitHub Actions |
 | `--strict` | `check` | ненулевой код выхода, если есть замечания |
 | `--strict` | `generate` | ненулевой код выхода, если остались схемы без рендера |
 | `--drawio <path>` | `generate` | путь к draw.io, если он не найден автоматически |
@@ -214,6 +215,35 @@ Archtale помещает за фигурами штрихованный пря�
   `diagrams/` и `archtale-types/`.
 - Новые элементы раскладываются просто и могут наложиться на соседние.
 - Стрелки идут к границе контейнера элемента, а не к самой фигуре.
+
+## GitHub Actions
+
+Чтобы проверять каталог `doc` при открытии и обновлении pull request, добавьте
+в репозиторий проекта файл `.github/workflows/archtale.yml`.
+
+```yaml
+name: Archtale
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  archtale-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: AlexFrick-dev/Archtale@master
+        with:
+          path: doc
+```
+
+`path` задаёт путь от корня репозитория. По умолчанию проверяется весь репозиторий.
+Для воспроизводимой проверки укажите полный SHA коммита Archtale вместо `master`.
+
+Action собирает Archtale на Node.js 22 и запускает `check --fail-on-error --github`.
+GitHub показывает замечания у соответствующих строк Markdown. При ошибках модели
+проверка завершается с кодом `1`. Если есть только предупреждения, проверка проходит.
 
 ## Разработка
 

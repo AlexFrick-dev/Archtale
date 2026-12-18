@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import path from "node:path";
 import { Command } from "commander";
 import { CARD, CARD_FILE } from "./card.js";
-import { check, type SourceFile } from "./check.js";
+import { check, type Issue, type SourceFile } from "./check.js";
 import { DEFAULT_TYPE, mergeDrawioSvg, newFigureSvg, newLinkSvg, readFigure, readLinkStyle, type Figure } from "./drawio.js";
 import { DEFAULT_LINK_TYPE, groupIntoDiagrams, parseDiagramTags, parseMarkdown, type Block } from "./parse.js";
 import { renderInPlace, resolveDrawio } from "./render.js";
@@ -68,15 +68,33 @@ function syncTags({ file, source, tags = [] }: LoadedFile, root: string, known: 
   return lines.join(eol);
 }
 
-async function runCheck(dir: string, options: { strict?: boolean; failOnError?: boolean }) {
+function escapeCommandData(value: string) {
+  return value.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+}
+
+function printGitHubIssue({ severity, message, locations }: Issue) {
+  for (const { file, line, detail } of locations) {
+    const relative = path.relative(process.cwd(), file).split(path.sep).join("/");
+    const fileProperty = escapeCommandData(relative).replaceAll(":", "%3A").replaceAll(",", "%2C");
+    const text = detail ? `${message} — ${detail}` : message;
+    console.log(`::${severity} file=${fileProperty},line=${line}::${escapeCommandData(text)}`);
+  }
+}
+
+function printIssue({ severity, message, locations }: Issue, showSeverity: boolean) {
+  console.log(showSeverity ? `${severity}: ${message}` : message);
+  for (const { file, line, detail } of locations) {
+    console.log(`  ${file}:${line}${detail ? ` ${detail}` : ""}`);
+  }
+}
+
+async function runCheck(dir: string, options: { strict?: boolean; failOnError?: boolean; github?: boolean }) {
   const sources = await loadSources(dir);
   const issues = check(sources);
 
-  for (const { severity, message, locations } of issues) {
-    console.log(options.failOnError ? `${severity}: ${message}` : message);
-    for (const { file, line, detail } of locations) {
-      console.log(`  ${file}:${line}${detail ? ` ${detail}` : ""}`);
-    }
+  for (const issue of issues) {
+    if (options.github) printGitHubIssue(issue);
+    else printIssue(issue, Boolean(options.failOnError));
   }
   const elements = new Set(sources.flatMap((s) => s.blocks.flatMap((b) => b.elements.map((e) => e.id))));
   const blocks = sources.reduce((sum, s) => sum + s.blocks.length, 0);
@@ -242,6 +260,7 @@ program
   .description("показать расхождения в модели")
   .option("--strict", "ненулевой код выхода, если есть замечания")
   .option("--fail-on-error", "ненулевой код выхода при ошибках модели")
+  .option("--github", "вывести замечания с привязкой к строкам в GitHub Actions")
   .action(runCheck);
 program
   .command("generate")
