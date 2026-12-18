@@ -68,12 +68,12 @@ function syncTags({ file, source, tags = [] }: LoadedFile, root: string, known: 
   return lines.join(eol);
 }
 
-async function runCheck(dir: string, options: { strict?: boolean }) {
+async function runCheck(dir: string, options: { strict?: boolean; failOnError?: boolean }) {
   const sources = await loadSources(dir);
   const issues = check(sources);
 
-  for (const { message, locations } of issues) {
-    console.log(message);
+  for (const { severity, message, locations } of issues) {
+    console.log(options.failOnError ? `${severity}: ${message}` : message);
     for (const { file, line, detail } of locations) {
       console.log(`  ${file}:${line}${detail ? ` ${detail}` : ""}`);
     }
@@ -81,7 +81,8 @@ async function runCheck(dir: string, options: { strict?: boolean }) {
   const elements = new Set(sources.flatMap((s) => s.blocks.flatMap((b) => b.elements.map((e) => e.id))));
   const blocks = sources.reduce((sum, s) => sum + s.blocks.length, 0);
   console.log(`блоков: ${blocks}, элементов: ${elements.size}, замечаний: ${issues.length}`);
-  if (options.strict && issues.length) process.exitCode = 1;
+  const failed = issues.some((issue) => options.strict || (options.failOnError && issue.severity === "error"));
+  if (failed) process.exitCode = 1;
 }
 
 const readIfExists = (file: string) =>
@@ -240,6 +241,7 @@ program
   .argument("[dir]", "корень документации", ".")
   .description("показать расхождения в модели")
   .option("--strict", "ненулевой код выхода, если есть замечания")
+  .option("--fail-on-error", "ненулевой код выхода при ошибках модели")
   .action(runCheck);
 program
   .command("generate")
