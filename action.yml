@@ -1,0 +1,26 @@
+name: Archtale Check
+description: Проверить архитектурную модель в Markdown и отметить замечания в GitHub Actions
+
+inputs:
+  path:
+    description: Путь от корня репозитория до документации
+    default: '.'
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '22'
+        package-manager-cache: false
+    - name: Собрать Archtale
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        npm ci --include=dev --no-audit --no-fund
+        npm run build
+    - name: Проверить модель
+      shell: bash
+      env:
+        ARCHTALE_DOC_PATH: ${{ inputs.path }}
+      run: node "$GITHUB_ACTION_PATH/dist/cli.js" check --fail-on-error --github -- "$ARCHTALE_DOC_PATH"

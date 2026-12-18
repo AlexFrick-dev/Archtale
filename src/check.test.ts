@@ -32,10 +32,28 @@ test("разные имена: обе ссылки с файлом и строк
   );
 });
 
+test("разные имена одного элемента считаются ошибкой", () => {
+  const issues = check([
+    source("a.md", 'site "Сайт" [app]'),
+    source("b.md", 'site "Витрина" [app]'),
+  ]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
+});
+
 test("разные типы", () => {
   assert.ok(
     messages(source("a.md", 'x "И" [component] -> y "Й"\nx [device] -> y')).includes("разные типы у «x»"),
   );
+});
+
+test("разные типы одного элемента считаются ошибкой", () => {
+  const issues = check([
+    source("a.md", 'storage "Хранилище" [component]'),
+    source("b.md", 'storage "Хранилище" [database]'),
+  ]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
 });
 
 test("элемент без имени, если имени нет ни в одном упоминании", () => {
@@ -44,10 +62,28 @@ test("элемент без имени, если имени нет ни в од�
   assert.ok(!result.includes("элемент без имени «y»"));
 });
 
+test("отсутствие имени элемента считается предупреждением", () => {
+  const issues = check([source("a.md", "site [app]"), source("b.md", "site [app]")]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["warning"]);
+});
+
+test("отсутствие типа элемента считается предупреждением", () => {
+  const issues = check([source("a.md", 'site "Сайт"'), source("b.md", 'site "Сайт"')]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["warning"]);
+});
+
 test("упомянут один раз", () => {
   const result = messages(source("a.md", 'x "И" -> y "Й"\nx -> z "З"'));
   assert.ok(result.includes("упомянут один раз «y»"));
   assert.ok(!result.includes("упомянут один раз «x»"));
+});
+
+test("единственное упоминание элемента считается предупреждением", () => {
+  const issues = check([source("containers.md", 'bench-operator "Пользователь стенда" [person]')]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["warning"]);
 });
 
 test("разные подписи у одного явного id; неявные связи различаются по подписи", () => {
@@ -63,6 +99,15 @@ test("разные подписи у одного явного id; неявны�
   );
 });
 
+test("противоречивые подписи связи на одной схеме считаются ошибкой", () => {
+  const issues = check([
+    source("a.md", '[read] site "Сайт" [app] -> db "База" [database]: чтение'),
+    source("b.md", "[read] site -> db: запись"),
+  ]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
+});
+
 test("похожие id: опечатка и перестановка, разные слова не считаются", () => {
   assert.ok(messages(source("a.md", "agro -> argo")).includes("похожие id «agro» и «argo»"));
   assert.ok(
@@ -73,11 +118,26 @@ test("похожие id: опечатка и перестановка, разн�
   assert.ok(!messages(source("a.md", "site -> bank")).some((m) => m.startsWith("похожие")));
 });
 
+test("похожие написания id и типа в паре объявлений дают предупреждения", () => {
+  const issues = check([
+    source("catalog.md", 'client "Клиент" [person]\ncllent "Заказчик" [persn]'),
+    source("flow.md", "client -> cllent"),
+  ]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["warning", "warning"]);
+});
+
 test("ошибка синтаксиса: замечание со строкой, остальной блок проверяется", () => {
   const issues = check([source("a.md", 'xx "И" -> yy "Й"\nэто не связь\nxx "Другое" -> yy')]);
   const error = issues.find((i) => i.message.startsWith("не разобрать"))!;
   assert.deepEqual(error.locations, [{ file: "a.md", line: 5 }]);
   assert.ok(issues.some((i) => i.message === "разные имена у «xx»"));
+});
+
+test("нарушение синтаксиса модели считается ошибкой", () => {
+  const issues = check([source("a.md", "это не связь")]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
 });
 
 test("тег на неизвестную схему и тег без схемы файла", () => {
@@ -87,6 +147,18 @@ test("тег на неизвестную схему и тег без схемы 
   assert.ok(result.includes("тег ссылается на неизвестную схему «nope»"));
   assert.ok(!result.includes("тег ссылается на неизвестную схему «b»"));
   assert.ok(result.includes("тег без id, но в файле нет схемы без id"));
+});
+
+test("ссылка на неизвестный id схемы считается ошибкой", () => {
+  const issues = check([{ file: "a.md", blocks: [], tags: [{ id: "missing", line: 1 }] }]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
+});
+
+test("тег без id при отсутствии схемы файла считается ошибкой", () => {
+  const issues = check([{ file: "a.md", blocks: [], tags: [{ line: 1 }] }]);
+
+  assert.deepEqual(issues.map((issue) => issue.severity), ["error"]);
 });
 
 test("на разных схемах подписи одной связи могут отличаться", () => {

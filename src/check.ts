@@ -13,6 +13,7 @@ export interface Location {
 }
 
 export interface Issue {
+  severity: "error" | "warning";
   message: string;
   locations: Location[];
 }
@@ -47,7 +48,7 @@ function editDistance(a: string, b: string): number {
 export function check(sources: SourceFile[]): Issue[] {
   const issues: Issue[] = sources.flatMap(({ file, blocks }) =>
     blocks.flatMap((block) =>
-      block.errors.map(({ message, line }) => ({ message, locations: [{ file, line }] })),
+      block.errors.map<Issue>(({ message, line }) => ({ severity: "error", message, locations: [{ file, line }] })),
     ),
   );
   const mentions = sources.flatMap(({ file, blocks }) =>
@@ -69,6 +70,7 @@ export function check(sources: SourceFile[]): Issue[] {
     const given = values.filter((v) => v.value !== undefined);
     if (new Set(given.map((v) => v.value)).size > 1) {
       issues.push({
+        severity: "error",
         message: `${what} «${id}»`,
         locations: given.map(({ file, line, value }) => ({ file, line, detail: value })),
       });
@@ -79,13 +81,13 @@ export function check(sources: SourceFile[]): Issue[] {
     conflict("разные имена у", id, group.map((m) => ({ ...m, value: m.name })));
     conflict("разные типы у", id, group.map((m) => ({ ...m, value: m.type })));
     if (!group.some((m) => m.name)) {
-      issues.push({ message: `элемент без имени «${id}»`, locations: [group[0]] });
+      issues.push({ severity: "warning", message: `элемент без имени «${id}»`, locations: [group[0]] });
     }
     if (!group.some((m) => m.type)) {
-      issues.push({ message: `элемент без типа «${id}»`, locations: [group[0]] });
+      issues.push({ severity: "warning", message: `элемент без типа «${id}»`, locations: [group[0]] });
     }
     if (group.length === 1) {
-      issues.push({ message: `упомянут один раз «${id}»`, locations: [group[0]] });
+      issues.push({ severity: "warning", message: `упомянут один раз «${id}»`, locations: [group[0]] });
     }
   }
 
@@ -97,13 +99,14 @@ export function check(sources: SourceFile[]): Issue[] {
   const drawn = (b: Block) => b.relations.length > 0;
   const globalIds = new Set(sources.flatMap((s) => s.blocks.filter((b) => b.explicit && drawn(b)).map((b) => b.id)));
   for (const { file, blocks, tags = [] } of sources) {
+    const hasLocalDiagram = blocks.some((b) => !b.explicit && drawn(b));
     for (const { id, line } of tags) {
-      if (id && !globalIds.has(id)) {
-        issues.push({ message: `тег ссылается на неизвестную схему «${id}»`, locations: [{ file, line }] });
-      }
-      if (!id && !blocks.some((b) => !b.explicit && drawn(b))) {
-        issues.push({ message: "тег без id, но в файле нет схемы без id", locations: [{ file, line }] });
-      }
+      if (id ? globalIds.has(id) : hasLocalDiagram) continue;
+      issues.push({
+        severity: "error",
+        message: id ? `тег ссылается на неизвестную схему «${id}»` : "тег без id, но в файле нет схемы без id",
+        locations: [{ file, line }],
+      });
     }
   }
 
@@ -119,7 +122,11 @@ export function check(sources: SourceFile[]): Issue[] {
             const { file, line } = groups.get(name)![0];
             return { file, line, detail: name };
           };
-          issues.push({ message: `похожие ${what} «${a}» и «${b}»`, locations: [at(a), at(b)] });
+          issues.push({
+            severity: "warning",
+            message: `похожие ${what} «${a}» и «${b}»`,
+            locations: [at(a), at(b)],
+          });
         }
       }
     });
