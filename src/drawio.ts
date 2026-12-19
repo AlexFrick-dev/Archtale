@@ -13,7 +13,8 @@ const NODE_STYLE = "rounded=1;whiteSpace=wrap;html=1;";
 const EDGE_STYLE = "rounded=0;html=1;endArrow=block;";
 const ANCHOR_STYLE = "group;";
 const BACKGROUND_ID = "archtale:background";
-const BACKGROUND_PADDING = 20;
+const DEFAULT_GRID_SIZE = 10;
+const MAJOR_GRID_STEPS = 4; // В draw.io каждая четвёртая линия сетки выделена.
 const BACKGROUND_STYLE =
   "rounded=0;whiteSpace=wrap;html=1;fillStyle=dashed;fillColor=light-dark(#E5E5E5,#969696);gradientColor=none;strokeColor=#E5E5E5;";
 
@@ -136,6 +137,13 @@ const serialize = (tree: XmlNode[], existing?: string) => {
     ? existing.replace(CONTENT, () => ` content="${content}"`)
     : `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" content="${content}"></svg>\n`;
 };
+
+/** При экспорте draw.io может выключить сетку. Оставляем его картинку и исходную модель схемы. */
+export function restoreDiagram(rendered: string, source: string): string {
+  const content = CONTENT.exec(source);
+  if (!content || !CONTENT.test(rendered)) throw new Error("в SVG нет атрибута content с диаграммой");
+  return rendered.replace(CONTENT, () => content[0]);
+}
 
 /** Ячейка и все её потомки. */
 function withDescendants(id: string, cells: XmlNode[]): Set<string> {
@@ -382,15 +390,19 @@ function diagramBounds(cells: XmlNode[]) {
   return left === Infinity ? undefined : { left, top, right, bottom };
 }
 
-function addBackground(cells: XmlNode[], background?: XmlNode): void {
+function addBackground(cells: XmlNode[], background: XmlNode | undefined, gridSize: number): void {
   const bounds = diagramBounds(cells);
   if (!bounds) return;
+  // Округляем наружу, чтобы между схемой и фоном оставалась целая крупная клетка.
+  const step = gridSize * MAJOR_GRID_STEPS;
+  const before = (value: number) => (Math.floor(value / step) - 1) * step;
+  const after = (value: number) => (Math.ceil(value / step) + 1) * step;
   // Сохраняем ручные поля, расширяем прямоугольник только при выходе за его границы.
   const old = background && background[ATTRS].id !== BACKGROUND_ID ? geometryOf(background) : undefined;
-  const x = old && bounds.left >= old.x ? old.x : bounds.left - BACKGROUND_PADDING;
-  const y = old && bounds.top >= old.y ? old.y : bounds.top - BACKGROUND_PADDING;
-  const right = old && bounds.right <= old.x + old.width ? old.x + old.width : bounds.right + BACKGROUND_PADDING;
-  const bottom = old && bounds.bottom <= old.y + old.height ? old.y + old.height : bounds.bottom + BACKGROUND_PADDING;
+  const x = old && bounds.left >= old.x ? old.x : before(bounds.left);
+  const y = old && bounds.top >= old.y ? old.y : before(bounds.top);
+  const right = old && bounds.right <= old.x + old.width ? old.x + old.width : after(bounds.right);
+  const bottom = old && bounds.bottom <= old.y + old.height ? old.y + old.height : after(bounds.bottom);
   const geometry = { x: round(x), y: round(y), width: round(right - x), height: round(bottom - y), as: "geometry" };
   const cell = background ?? {
     mxCell: [{ mxGeometry: [], [ATTRS]: geometry }],
@@ -552,8 +564,13 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
 
   const tree = existing ? readFile(existing) : emptyFile(block.id);
   const graph = pageGraph(tree);
+  const page = (graph[ATTRS] ??= {});
+  const size = Number(page.gridSize);
+  const gridSize = Number.isFinite(size) && size > 0 ? size : DEFAULT_GRID_SIZE;
+  page.grid = "1";
+  page.gridSize = String(gridSize);
   // Между штрихами прямоугольника видна страница. Прозрачная страница пропускает фон сайта.
-  (graph[ATTRS] ??= {}).background ??= "light-dark(#ffffff, #121212)";
+  page.background ??= "light-dark(#ffffff, #121212)";
   const rootNode = child(graph, "root");
   let cells: XmlNode[] = rootNode.root;
   const background = takeBackground(cells);
@@ -673,7 +690,7 @@ export function mergeDrawioSvg(block: Block, existing?: string, options: MergeOp
     edges.push(cell);
   }
   spaceParallelEdges(edges, byId);
-  addBackground(cells, background);
+  addBackground(cells, background, gridSize);
 
   rootNode.root = cells;
   return { svg: serialize(tree, existing), needsLayout, removed };

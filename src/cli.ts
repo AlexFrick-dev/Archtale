@@ -214,7 +214,7 @@ async function generate(dir: string, options: { drawio?: string; strict?: boolea
     const existing = await readIfExists(out);
     const { svg, needsLayout, removed } = mergeDrawioSvg(block, existing, { figures, edgeStyle, edgeStyles });
     await writeFile(out, svg);
-    if (!(await renderInPlace(out, drawio))) pending++;
+    if (!(await renderInPlace(out, drawio, svg))) pending++;
     console.log(`${block.file}:${block.line} -> ${out}`);
     if (needsLayout.length) console.log(`  требует раскладки: ${needsLayout.join(", ")}`);
     if (removed.length) console.log(`  удалено: ${removed.join(", ")}`);

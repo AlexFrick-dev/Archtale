@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { restoreDiagram } from "./drawio.js";
 
 const run = promisify(execFile);
 
@@ -19,13 +20,17 @@ export function resolveDrawio(explicit?: string): string {
 }
 
 /** Перерисовывает файл на месте; XML диаграммы встраивается обратно. Возвращает false, если draw.io не найден. */
-export async function renderInPlace(file: string, drawio: string): Promise<boolean> {
+export async function renderInPlace(file: string, drawio: string, diagram?: string): Promise<boolean> {
   const dir = await mkdtemp(path.join(tmpdir(), "archtale-"));
   const out = path.join(dir, "out.drawio.svg");
   try {
     // Без --theme light CLI пишет адаптивные цвета, и превью в тёмной теме их инвертирует.
     await run(drawio, ["-x", "-f", "svg", "--embed-diagram", "--theme", "light", "-o", out, file]);
     if (!(await stat(out)).size) throw new Error(`draw.io вернул пустой файл для ${file}`);
+    if (diagram !== undefined) {
+      const rendered = await readFile(out, "utf8");
+      await writeFile(out, restoreDiagram(rendered, diagram));
+    }
     await rename(out, file);
     return true;
   } catch (error) {

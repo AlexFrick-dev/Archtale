@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deflateRawSync } from "node:zlib";
-import { mergeDrawioSvg, newFigureSvg, newLinkSvg, readFigure, readLinkStyle } from "./drawio.js";
+import { mergeDrawioSvg, newFigureSvg, newLinkSvg, readFigure, readLinkStyle, restoreDiagram } from "./drawio.js";
 import { parseMarkdown } from "./parse.js";
 
 const block = (body: string) =>
@@ -196,16 +196,52 @@ test("стиль подписи приходит со стилем стрелк�
 test("фон лежит под фигурами и меняет размер, не сдвигая новые элементы", () => {
   const first = mergeDrawioSvg(block("a -> b")).svg;
   const xml = decode(first);
+  assert.match(xml, /<mxGraphModel [^>]*grid="1" gridSize="10"/);
   assert.match(xml, /background="light-dark\(#ffffff, #121212\)"/);
   assert.match(xml, /<mxCell id="1" parent="0"\/><mxCell id="archtale:background"/);
   assert.match(xml, /fillStyle=dashed;fillColor=light-dark\(#E5E5E5,#969696\);gradientColor=none;strokeColor=#E5E5E5;/);
-  assert.match(xml, /<mxGeometry x="-20" y="-20" width="440" height="100"/);
+  assert.match(xml, /<mxGeometry x="-40" y="-40" width="480" height="160"/);
   const expanded = mergeDrawioSvg(block("a -> b\nb -> c"), first);
   assert.deepEqual(expanded.needsLayout, ["c"]);
   assert.match(decode(expanded.svg), /<mxGeometry x="520" y="0"/);
-  assert.match(decode(expanded.svg), /<mxGeometry x="-20" y="-20" width="700" height="100"/);
+  assert.match(decode(expanded.svg), /<mxGeometry x="-40" y="-40" width="760" height="160"/);
   const reduced = mergeDrawioSvg(block("a -> b"), expanded.svg);
   assert.equal(reduced.svg, first);
+});
+
+test("генерация включает сетку и пересчитывает поля фона по заданному шагу", () => {
+  const model = block("a -> b");
+  const existing = mergeDrawioSvg(model).svg
+    .replace('grid=&quot;1&quot;', 'grid=&quot;0&quot;')
+    .replace('gridSize=&quot;10&quot;', 'gridSize=&quot;15&quot;');
+  const { svg } = mergeDrawioSvg(model, existing);
+  const xml = decode(svg);
+  assert.match(xml, /<mxGraphModel [^>]*grid="1" gridSize="15"/);
+  assert.match(xml, /<mxGeometry x="-60" y="-60" width="540" height="180"/);
+  assert.equal(mergeDrawioSvg(model, svg).svg, svg);
+});
+
+test("фон привязывается к крупной сетке снаружи, фигуры между линиями остаются на месте", () => {
+  const model = block("a -> b");
+  const existing = file(anchor("a", -161.5) + anchor("b", 101));
+  const { svg } = mergeDrawioSvg(model, existing);
+  const xml = decode(svg);
+  assert.match(xml, /<mxGeometry x="-240" y="-40" width="560" height="160"/);
+  assert.match(xml, /<mxGeometry x="-161.5" y="7"/);
+  assert.match(xml, /<mxGeometry x="101" y="7"/);
+  assert.equal(mergeDrawioSvg(model, svg).svg, svg);
+});
+
+test("после экспорта сохраняются сетка модели и новая картинка draw.io", () => {
+  const existing = file("").replace("&lt;mxGraphModel&gt;", escape('<mxGraphModel gridSize="15">'));
+  const source = mergeDrawioSvg(block("a -> b"), existing).svg;
+  const rendered = source
+    .replace(escape('grid="1"'), escape('grid="0"'))
+    .replace(escape('gridSize="15"'), escape('gridSize="10"'))
+    .replace("<rect/>", "<path/>");
+  assert.match(decode(rendered), /grid="0"/);
+  const result = restoreDiagram(rendered, source);
+  assert.equal(result, source.replace("<rect/>", "<path/>"));
 });
 
 test("ручной фон с той же штриховкой сохраняет поля и не дублируется", () => {
@@ -215,7 +251,7 @@ test("ручной фон с той же штриховкой сохраняет
   assert.ok(decode(first).includes(manual));
   const xml = decode(mergeDrawioSvg(block("a -> b\nb -> c"), first).svg);
   assert.doesNotMatch(xml, /archtale:background/);
-  assert.match(xml, /height="100" width="710" x="-30" y="-10"/);
+  assert.match(xml, /height="100" width="750" x="-30" y="-10"/);
   assert.match(xml, /<mxGeometry x="520" y="7"/);
 });
 
@@ -223,7 +259,7 @@ test("фон учитывает изгиб стрелки за границам�
   const edge = `<mxCell id="arrow" edge="1" parent="1" source="a" target="b"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="0" y="-100"/></Array></mxGeometry></mxCell>`;
   const existing = file(anchor("a", -200) + anchor("b", 100) + edge);
   const xml = decode(mergeDrawioSvg(block("a -> b"), existing).svg);
-  assert.match(xml, /<mxGeometry x="-220" y="-120" width="480" height="207"/);
+  assert.match(xml, /<mxGeometry x="-240" y="-160" width="520" height="280"/);
 });
 
 test("заданный вручную цвет страницы сохраняется", () => {
